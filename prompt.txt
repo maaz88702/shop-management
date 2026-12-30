@@ -1,0 +1,101 @@
+# Project Specification: Offline Visual Product Recognition & Inventory Desktop App
+
+## 1. Objective & Overview
+Build a complete, production-ready, 100% offline desktop application using **Electron.js**, **React**, and **TypeScript** (or clean modern JavaScript) that allows a shopkeeper/user to:
+1. Manage a local product catalog (Add, Edit, Delete, Search products with Name, Price, Description, Barcode/SKU, and multiple reference photos).
+2. Recognize products in real time via a connected webcam using local computer vision (TensorFlow.js MobileNet image embeddings + Cosine Similarity) and immediately display the matched product's name, price, description, and confidence score.
+
+## 2. Tech Stack & Dependencies
+- **Desktop Framework:** Electron (latest stable) with secure IPC (`contextIsolation: true`, `nodeIntegration: false`, `preload.js`).
+- **Frontend UI:** React + Vite + Tailwind CSS + Lucide React (for clean, modern icons).
+- **Local Database:** `better-sqlite3` (running in the Electron Main process) for zero-config, fast local storage.
+- **File Storage:** Local filesystem inside `app.getPath('userData')/product-images/` (store image files on disk, store relative paths and embedding vectors in SQLite).
+- **Computer Vision / AI:** `@tensorflow/tfjs` and `@tensorflow-models/mobilenet` (version 2, alpha 1.0) running locally in the Renderer process using WebGL backend.
+- **Optional Barcode Fallback:** `@zxing/browser` to decode barcodes/QR codes in parallel with visual recognition for packaged goods that look visually similar.
+
+## 3. Folder Structure
+Generate the project using this clean architecture:
+```text
+product-vision-pos/
+├── package.json
+├── electron/
+│   ├── main.js              # Electron window lifecycle, SQLite init, IPC handlers, custom local-file:// protocol
+│   ├── preload.js           # Safe contextBridge exposing window.api.*
+│   └── database.js          # SQLite schema creation & CRUD queries
+├── src/
+│   ├── main.jsx
+│   ├── App.jsx              # Main layout with navigation tabs: "Live Scanner" & "Manage Products"
+│   ├── vision/
+│   │   ├── modelLoader.js   # Singleton loader for TensorFlow.js & MobileNet
+│   │   ├── embeddings.js    # Extract 1024-dim feature vectors from <img> or <video> using tf.tidy()
+│   │   └── matcher.js       # Cosine similarity calculation & multi-frame debounce logic
+│   ├── components/
+│   │   ├── LiveScanner.jsx  # Webcam feed, real-time scanning loop, threshold slider, matched product card
+│   │   ├── ProductManager.jsx # Searchable table/grid of products with Edit/Delete actions
+│   │   └── ProductFormModal.jsx # Add/Edit modal supporting both file upload AND "Capture from Webcam"
+│   └── styles/
+│       └── index.css
+└── vite.config.js
+```
+
+## 4. Database Schema (`electron/database.js`)
+Create two normalized tables in SQLite (`products.db`):
+
+1. **`products` table:**
+   - `id` (INTEGER PRIMARY KEY AUTOINCREMENT)
+   - `name` (TEXT NOT NULL)
+   - `price` (REAL NOT NULL)
+   - `currency` (TEXT DEFAULT 'PKR')
+   - `sku` (TEXT UNIQUE) — optional barcode/item code
+   - `description` (TEXT)
+   - `created_at` (DATETIME DEFAULT CURRENT_TIMESTAMP)
+   - `updated_at` (DATETIME DEFAULT CURRENT_TIMESTAMP)
+
+2. **`product_embeddings` table:**
+   - `id` (INTEGER PRIMARY KEY AUTOINCREMENT)
+   - `product_id` (INTEGER NOT NULL, FOREIGN KEY references `products(id)` ON DELETE CASCADE)
+   - `image_path` (TEXT NOT NULL) — filename saved in `userData/product-images/`
+   - `embedding_json` (TEXT NOT NULL) — JSON-serialized array of 1024 floats from MobileNet
+
+## 5. Security & Electron IPC Requirements (`electron/main.js` & `preload.js`)
+- Register a custom protocol (`media://`) in `main.js` using `protocol.handle` so the React UI can safely display local images stored in `userData/product-images/` without disabling web security.
+- Expose the following IPC methods via `window.api`:
+  - `getAllProducts()`: Returns all products joined with their `product_embeddings` (parsed from JSON).
+  - `createProduct(productData, imageItems)`: Saves images (from Base64 or file buffer) to disk, inserts product + embeddings in a single SQLite transaction.
+  - `updateProduct(id, productData, newImages, removedEmbeddingIds)`: Updates fields, removes deleted images from disk/DB, adds new images/embeddings.
+  - `deleteProduct(id)`: Deletes DB rows and unlinks associated image files from disk.
+  - `exportBackup()` / `importBackup()`: Exports/imports a ZIP or JSON backup of products and images.
+
+## 6. Computer Vision & Recognition Logic (`src/vision/`)
+- **Embedding Extraction:**
+  - Load MobileNet v2 once when the app starts; display a subtle loading indicator until ready.
+  - Use `model.infer(htmlMediaElement, true)` inside `tf.tidy()` to extract the 1024-dimensional embedding tensor, convert to a standard JS float array, and dispose tensors immediately to prevent WebGL memory leaks.
+- **Matching Algorithm:**
+  - Compute **Cosine Similarity** between the live webcam frame vector and every stored `embedding_json` vector across all products.
+  - Default similarity threshold: `0.78` (adjustable via a UI slider from `0.60` to `0.95`).
+  - **Anti-Flicker Debounce:** Require the same `product_id` to be the top match across **2 consecutive scan frames** (scanning every `400ms`) before updating the active matched product card.
+  - If no product exceeds the threshold for 3 consecutive frames, transition cleanly to a "Ready / Hold product up to camera" state.
+
+## 7. User Interface & UX Details
+1. **Tab 1: Live Camera Scanner (`LiveScanner.jsx`)**
+   - **Left/Top Panel:** Live HTML5 webcam feed (`navigator.mediaDevices.getUserMedia`), camera device selector dropdown, Pause/Resume scan toggle, and Sensitivity/Threshold slider.
+   - **Right/Bottom Panel:** Large, high-contrast **Product Result Card** showing:
+     - Product Reference Thumbnail
+     - Product Name (large bold typography)
+     - Price (prominently highlighted)
+     - Description & SKU
+     - Match Confidence badge (e.g., `89.4% Match`)
+     - Quick "Not right? Add as new angle to existing product" button (one-click active learning that saves the current webcam frame's embedding to an existing product to improve future accuracy!).
+2. **Tab 2: Product Catalog Manager (`ProductManager.jsx` & `ProductFormModal.jsx`)**
+   - Search bar (filters by name, SKU, or description) and "+ Add New Product" button.
+   - Product list/cards showing thumbnail, name, price, number of trained angles/photos, Edit button, and Delete button (with confirmation).
+   - **Add/Edit Modal:**
+     - Inputs for Name, Price, Currency, SKU/Barcode, and Description.
+     - **Dual Image Capture:** Allow uploading files from disk AND a built-in mini webcam capture button ("Snap Angle") so the user can quickly take 3–5 photos (front, side, angled) directly from the camera.
+     - Automatically compute the MobileNet embedding vector for each added image before sending the payload to `window.api.createProduct()`.
+
+## 8. Deliverables & Code Quality Standards
+- Provide complete, working code for every file listed in the folder structure—no placeholders or `// TODO` comments.
+- Include `package.json` with exact compatible versions and scripts (`npm run dev` to launch Vite + Electron concurrently, and `npm run build` using `electron-builder` for Windows `.exe` packaging).
+- Handle edge cases gracefully: webcam permission denied, no camera detected, empty product database, corrupted image files, and tensor memory cleanup on component unmount.
+- Provide clear step-by-step terminal commands to install dependencies, rebuild native `better-sqlite3` for Electron (`@electron/rebuild`), and run the app.

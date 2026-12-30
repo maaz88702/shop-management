@@ -1,0 +1,7 @@
+MobileNet V2 (alpha 1.0, 224x224) feature extractor
+Source: https://tfhub.dev/google/imagenet/mobilenet_v2_100_224/feature_vector/3
+TensorFlow.js graph format bundled locally so ProductVision POS runs fully offline.
+
+Model: MobileNetV2, Sandler et al. (2018)
+License: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+TensorFlow.js converter: Apache License 2.0
